@@ -185,7 +185,7 @@
         }
       } else if (sheet.type === 'links') {
         var base = location.href.replace(/console\.html.*$/, '');
-        var tl = base + 'timer.html#k=' + data.timerKey;
+        var tl = base + 'timer.html?k=' + data.timerKey;
         body = '<h3>Links</h3><div class="sub">Speaker timer (your iPad)</div><div class="linkbox">' + esc(tl) + '</div>' +
           '<button class="btn" data-act="copy" data-v="' + esc(tl) + '">Copy timer link</button>' +
           '<div class="sub">Students</div><div class="linkbox">' + esc(base) + '</div><button class="btn ghost" data-act="copy" data-v="' + esc(base) + '">Copy student link</button>' +
