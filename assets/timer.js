@@ -3,7 +3,7 @@
   'use strict';
   var S = window.Shark, esc = S.esc;
   var el = document.getElementById('t');
-  var key = (location.hash.match(/k=([^&]+)/) || [])[1] || '';
+  var key = (location.hash.match(/k=([^&]+)/) || location.search.match(/k=([^&]+)/) || [])[1] || '';
   var T = null, lastOk = 0, local = null, wake = null, armed = false;
 
   function enterFull() {
@@ -65,8 +65,8 @@
   document.addEventListener('pointerup', up);
   document.addEventListener('pointercancel', up);
   document.addEventListener('click', function () {
-    if (!armed) { armed = true; enterFull(); keepAwake(); poll(); }
-    else keepAwake();
+    if (!armed) { armed = true; poll(); }
+    enterFull(); keepAwake();   // a tap also brings back full screen after switching apps
   });
   document.addEventListener('visibilitychange', function () { if (!document.hidden) { wake = null; keepAwake(); poll(); } });
 
