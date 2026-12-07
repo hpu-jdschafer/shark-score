@@ -116,6 +116,10 @@
       e.preventDefault();
       var u = document.getElementById('u').value.trim();
       if (!u) return;
+      // The placeholder shows the instructor's username as an example; it only signs in from the test link (…/?test).
+      if (u.toLowerCase().replace(/@.*$/, '') === 'jdschafer' && !/[?&]test\b/.test(location.search)) {
+        return renderSignin("That's just the example. Enter your own HPU username.", u);
+      }
       var btn = document.getElementById('go'); btn.disabled = true; btn.textContent = 'Checking…';
       S.post({ a: 'signin', u: u, dev: D.dev }).then(function (r) {
         if (r.ok) return signedIn(r);
@@ -401,10 +405,9 @@
     var body = '';
     if (sheet.type === 'info') {
       var c = CRIT[sheet.i];
-      body = '<h3>' + esc(c.k) + '</h3><div class="q">' + esc(c.q) + '</div><div class="ask">Ask yourself</div><ul>' +
+      body = '<h3>' + esc(c.k) + '</h3><div class="q">' + nb(c.q) + '</div><div class="ask">Ask yourself</div><ul>' +
         c.ask.map(function (x) { return '<li>' + nb(x) + '</li>'; }).join('') + '</ul>' +
-        '<div class="scale"><b>1–2</b><span>Weak or serious problems</span><b>3–5</b><span>Mixed to reasonably convincing</span><b>6–7</b><span>Strong to exceptional</span></div>' +
-        '<div class="anchor">A 5 is good. Save 6–7 for a strong case here.</div><div class="anchor2">Score the idea, not the speaker.</div>' +
+        '<div class="anchor2">Score the idea, not the speaker.</div>' +
         '<button class="btn" data-act="closesheet">Got it</button>';
     } else if (sheet.type === 'picker') {
       var el = eligible(), fav = el.filter(function (p) { return D.hearts[p.n]; }), rest = el.filter(function (p) { return !D.hearts[p.n]; });
