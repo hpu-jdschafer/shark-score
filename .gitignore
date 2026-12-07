@@ -1,0 +1,9 @@
+# Never publish: the private Apps Script (roster and keys), photos, rosters, or local test files.
+apps-script/
+private/
+student_photos/
+roster.csv
+test/
+tools/
+node_modules/
+.DS_Store
