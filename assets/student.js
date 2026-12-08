@@ -18,7 +18,7 @@
       'Is it doable today, or would it take a major breakthrough?',
       'Who would pay for it, why, and is that realistic?',
       'Can they get the staff, equipment, and legal approval to start?'] },
-    { k: 'Risks & Tradeoffs', q: 'Are the downsides acceptable?', ask: [
+    { k: 'Risks & Tradeoffs', q: 'Are the downsides acceptable?', note: 'A high score means the downsides are small or well handled.', ask: [
       'Could it hurt people, expose private info, or leave people out?',
       'If it alerts or tests, how often would it be wrong?',
       'Are there serious risks the pitch leaves unaddressed?',
@@ -34,11 +34,15 @@
   if (!D.dev) { D.dev = S.uuid().slice(0, 12); save(); }
   ['sel', 'saved', 'outbox', 'hearts', 'notes', 'noteOpen'].forEach(function (k) { D[k] = D[k] || {}; });
   D.picks = D.picks || [null, null, null, null, null];
+  Object.keys(D.outbox).forEach(function (n) { delete D.outbox[n].busy; });
+  delete D.ballotBusy;
 
   var PH = {};               // pitch number -> photo (decrypted after sign-in)
+  var inflight = {};         // pitch number -> true while a save is on its way (memory only, never stored)
+  var ballotInflight = false;
   var view = { name: 'boot' };
   var sheet = null;          // open bottom sheet: {type, ...}
-  var fails = 0, polling = false, lastSig = '', lastLineupAt = 0;
+  var fails = 0, polling = false, lastSig = '', lastLineupAt = 0, resumed = true;
 
   function load() { try { return JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) { return null; } }
   function save() { try { localStorage.setItem(KEY, JSON.stringify(D)); } catch (e) { /* private browsing: memory only */ } }
@@ -57,7 +61,8 @@
   function pool() { return (D.lineup || []).filter(function (p) { return p.n !== myN() && !isAbsent(p.n); }); }
   function isSaved(n) { return !!D.saved[n] || !!D.outbox[n]; }
   function locked() { return !!D.ballotSent || !!D.ballotPending; }
-  function sel(n) { return D.sel[n] || D.saved[n] || (D.outbox[n] && D.outbox[n].s) || [null, null, null, null, null]; }
+  function sel(n) { return D.sel[n] || (D.outbox[n] && D.outbox[n].s) || D.saved[n] || [null, null, null, null, null]; }
+  function sending(n) { return !!D.outbox[n]; }
   function complete(a) { return a.every(function (v) { return v >= 1 && v <= 7; }); }
   function avg(n) { var a = D.saved[n] || (D.outbox[n] && D.outbox[n].s); return a ? (a.reduce(function (x, y) { return x + y; }, 0) / 5) : null; }
   function ideaBlock(p) {
@@ -136,7 +141,8 @@
   }
 
   function signedIn(r) {
-    if (D.u && D.u !== r.me.u) resetLocal();
+    if (D.owner !== r.me.u) resetLocal();   // this phone's saved work belongs to one account only
+    D.owner = r.me.u;
     D.u = r.me.u; D.t = r.t; D.k = r.k; D.me = r.me; D.lineup = r.lineup; D.st = r.st; D.confirmed = false;
     if (D.epoch && D.epoch !== r.st.epoch) resetLocal();
     D.epoch = r.st.epoch;
@@ -160,7 +166,12 @@
 
   function loadPhotos() {
     if (!D.k) return Promise.resolve();
-    return S.loadPhotos(D.k).then(function (m) { PH = m; lastSig = ''; render(); }).catch(function () { /* photos are optional */ });
+    return S.loadPhotos(D.k).then(function (m) {
+      PH = m; lastSig = '';
+      if (view.name === 'confirm') {   // swap the photo in place so nothing being typed is lost
+        var img = document.querySelector('.who img'); if (img && D.me && D.me.n) img.src = photo(D.me.n);
+      } else if (!sheet) render();
+    }).catch(function () { /* photos are optional */ });
   }
 
   /* ---------- confirm ---------- */
@@ -185,10 +196,17 @@
       var idea = document.getElementById('idea').value.trim(), desc = document.getElementById('desc').value.trim();
       if (!idea || !desc) { document.getElementById('cerr').textContent = 'Fill in both boxes.'; return; }
       btn.disabled = true; btn.textContent = 'Saving…';
+      var failed = function () {
+        btn.disabled = false; btn.textContent = 'Try again';
+        document.getElementById('cerr').innerHTML = 'Couldn’t save your changes. Try again, or <a href="#" id="skip">continue without them</a>.';
+        document.getElementById('skip').onclick = function (e) { e.preventDefault(); finish(); };
+      };
       S.post({ a: 'confirm', u: D.u, t: D.t, idea: idea, desc: desc }).then(function (r) {
-        if (r.ok && r.lineup) { D.lineup = r.lineup; D.st = r.st; }
-        finish();
-      }).catch(finish);
+        if (r.ok) { if (r.lineup) { D.lineup = r.lineup; D.st = r.st; } return finish(); }
+        if (r.error === 'pitch_started') return finish();
+        if (r.error === 'auth') return signOut();
+        failed();
+      }).catch(failed);
     };
   }
 
@@ -221,7 +239,8 @@
       else if (s.live === n) { cls += ' live'; right = '<span class="tag live">Now</span>'; act = 'listen'; }
       else if (isOpen(n)) {
         act = 'score';
-        right = isSaved(n) ? '<span class="ok">' + icon('check') + '</span>' : (locked() ? '' : '<span class="todo">Score' + icon('chev') + '</span>');
+        right = sending(n) ? '<span class="tag">Sending…</span>'
+          : isSaved(n) ? '<span class="ok">' + icon('check') + '</span>' : (locked() ? '' : '<span class="todo">Score' + icon('chev') + '</span>');
       }
       var heart = D.hearts[n] ? icon('heart', 'hrt') : '';
       return '<button class="' + cls + '"' + (act ? ' data-act="' + act + '" data-n="' + n + '"' : ' tabindex="-1"') + '>' +
@@ -260,7 +279,7 @@
     var n = view.n, a = sel(n), ro = locked();
     var crits = CRIT.map(function (c, i) {
       var btns = [1, 2, 3, 4, 5, 6, 7].map(function (v) {
-        return '<button class="' + (a[i] === v ? 'sel' : '') + '" data-act="pick" data-i="' + i + '" data-v="' + v + '" aria-label="' + esc(c.k) + ' ' + v + '">' + v + '</button>';
+        return '<button class="' + (a[i] === v ? 'sel' : '') + '" data-act="pick" data-i="' + i + '" data-v="' + v + '" aria-pressed="' + (a[i] === v) + '" aria-label="' + esc(c.k) + ' ' + v + '">' + v + '</button>';
       }).join('');
       return '<div class="crit"><button class="lab" data-act="info" data-i="' + i + '">' + esc(c.k) + icon('info') + '</button>' +
         '<div class="nums' + (ro ? ' ro' : '') + '">' + btns + '</div></div>';
@@ -275,7 +294,7 @@
     if (ro) btn = '<div class="lockline">' + icon('lock') + 'Your top 5 is in, so your scores are locked.</div>';
     else {
       var dirty = !D.saved[n] || D.saved[n].join() !== a.join();
-      if (!complete(a)) btn = '<button class="btn" disabled>Score all five to save</button>';
+      if (!complete(a)) btn = '<button class="btn" disabled>Score all five to save (' + a.filter(function (v) { return v; }).length + ' of 5)</button>';
       else if (!dirty) btn = '<button class="btn done" data-act="home">' + icon('check') + 'Saved</button>';
       else btn = '<button class="btn" data-act="save">' + (D.saved[n] ? 'Save changes' : 'Save scores') + '</button>';
       btn = '<div class="savebar">' + btn + '<div class="savenote">' + (D.outbox[n] ? 'Saved on this phone. Sending when connected…' : '') + '</div></div>';
@@ -290,7 +309,7 @@
   function saveScore(n) {
     var a = sel(n).slice();
     if (!complete(a)) return;
-    D.outbox[n] = { s: a, id: S.uuid() };
+    D.outbox[n] = { s: a, id: S.uuid(), rev: Date.now() };
     delete D.sel[n];
     save();
     flushOutbox();
@@ -308,11 +327,14 @@
   function flushOutbox() {
     Object.keys(D.outbox).forEach(function (n) {
       var job = D.outbox[n];
-      if (job.busy) return;
-      job.busy = true;
-      S.post({ a: 'score', u: D.u, t: D.t, n: Number(n), s: job.s, id: job.id }).then(function (r) {
-        job.busy = false;
-        if (r.ok) { if (D.outbox[n] === job) { D.saved[n] = job.s; delete D.outbox[n]; } }
+      if (inflight[n]) return;
+      inflight[n] = true;
+      S.post({ a: 'score', u: D.u, t: D.t, n: Number(n), s: job.s, id: job.id, rev: job.rev }).then(function (r) {
+        inflight[n] = false;
+        if (r.ok) {
+          if (D.outbox[n] === job) { D.saved[n] = job.s; delete D.outbox[n]; } else flushOutbox();
+          if (!Object.keys(D.outbox).length) setTimeout(sendBallot, 0);   // a waiting top 5 goes right after the last score
+        }
         else if (r.error === 'auth') return signOut();
         else if (r.error === 'closed') return go('closed');
         else if (['locked', 'not_open', 'own_pitch', 'absent', 'bad_pitch', 'incomplete'].indexOf(r.error) >= 0) {
@@ -320,7 +342,7 @@
           S.toast(r.error === 'locked' ? 'Your scores are locked.' : 'That score couldn’t be saved.');
         }
         save(); softRender();
-      }).catch(function () { job.busy = false; });
+      }).catch(function () { inflight[n] = false; });
     });
   }
 
@@ -373,16 +395,18 @@
     sendBallot();
   }
   function sendBallot() {
-    if (!D.ballotPending || D.ballotBusy) return;
-    D.ballotBusy = true;
+    if (!D.ballotPending || ballotInflight) return;
+    if (Object.keys(D.outbox).length) { flushOutbox(); return; }   // scores go first; the ballot locks them
+    ballotInflight = true;
     S.post({ a: 'ballot', u: D.u, t: D.t, picks: D.picks }).then(function (r) {
-      D.ballotBusy = false;
-      if (r.ok) { D.ballotPending = false; D.ballotSent = true; }
+      ballotInflight = false;
+      if (r.ok) { D.ballotPending = false; D.ballotSent = true; if (r.picks) D.picks = r.picks; }
       else if (r.error === 'auth') return signOut();
-      else if (r.error === 'closed') { D.ballotPending = false; save(); return go('closed'); }
+      else if (r.error === 'closed') { save(); return go('closed'); }
+      else if (r.error === 'not_open') { D.ballotPending = false; S.toast('Top 5 isn’t open right now. Wait for your instructor.'); save(); return go('home'); }
       else { D.ballotPending = false; S.toast('Something was off with your picks. Check them and try again.'); save(); return go('top5'); }
       save(); if (view.name === 'done') renderDone();
-    }).catch(function () { D.ballotBusy = false; });
+    }).catch(function () { ballotInflight = false; });
   }
 
   function renderDone() {
@@ -396,7 +420,9 @@
 
   function renderClosed() {
     paint(band() + '<div class="bar"><span class="fin">' + icon('fin') + '</span><span class="title">Shark Score</span></div>' +
-      '<div class="wrap"><div class="done"><div class="ck">' + icon('fin') + '</div><h1>Pitch night is over.</h1><p>' + nb('Scoring closed at 9:00 PM. Mahalo, Shark!') + '</p></div></div>' + foot());
+      '<div class="wrap"><div class="done"><div class="ck">' + icon('fin') + '</div><h1>Pitch night is over.</h1><p>' + nb('Scoring closed at 9:00 PM. Mahalo, Shark!') + '</p>' +
+      (D.ballotPending && !D.ballotSent ? '<p style="margin-top:12px;color:var(--red);font-weight:600">' + nb('Your top 5 didn’t reach the server before closing. Please tell your instructor.') + '</p>' : '') +
+      '</div></div>' + foot());
   }
 
   /* ---------- bottom sheets ---------- */
@@ -405,7 +431,7 @@
     var body = '';
     if (sheet.type === 'info') {
       var c = CRIT[sheet.i];
-      body = '<h3>' + esc(c.k) + '</h3><div class="q">' + nb(c.q) + '</div><div class="ask">Ask yourself</div><ul>' +
+      body = '<h3>' + esc(c.k) + '</h3><div class="q">' + nb(c.q) + '</div>' + (c.note ? '<div class="qnote">' + nb(c.note) + '</div>' : '') + '<div class="ask">Ask yourself</div><ul>' +
         c.ask.map(function (x) { return '<li>' + nb(x) + '</li>'; }).join('') + '</ul>' +
         '<div class="anchor2">Score the idea, not the speaker.</div>' +
         '<button class="btn" data-act="closesheet">Got it</button>';
@@ -476,6 +502,11 @@
     var needLineup = ns.lv !== old.lv || ns.started.length !== (old.started || []).length || Date.now() - lastLineupAt > 60000;
     if (needLineup) refreshLineup();
     if (!D.confirmed) return;
+    // Just opened or came back to the app: catch up to whatever is happening now.
+    if (resumed) {
+      resumed = false;
+      if (ns.live && view.name === 'home') return go('listen', ns.live);
+    }
     // A pitch just started: follow it.
     if (ns.live && ns.live !== old.live && (view.name === 'home' || view.name === 'listen')) return go('listen', ns.live);
     // A pitch just ended: open its scorecard.
@@ -501,15 +532,21 @@
     S.get({ a: 'state' }, 8000).then(function (r) {
       polling = false;
       var wasOff = fails >= 2; fails = 0;
-      if (r.closed) { if (view.name !== 'closed' && !(locked() && view.name === 'done')) go('closed'); return; }
+      if (r.closed) { if (view.name !== 'closed' && !(D.ballotSent && view.name === 'done')) go('closed'); return; }
       if (r.ok) onState(r.st);
       flushOutbox(); sendBallot();
       if (wasOff) softRender();
     }).catch(function () { polling = false; fails++; if (fails === 2) softRender(); });
   }
 
-  setInterval(poll, 3000);
-  document.addEventListener('visibilitychange', function () { if (!document.hidden) poll(); });
+  // Poll quickly on the lineup and listening screens, slower while scoring or ranking, with a little jitter
+  // so 18 phones don't all hit the server at the same instant.
+  (function loop() {
+    poll();
+    var fast = view.name === 'home' || view.name === 'listen';
+    setTimeout(loop, (fast ? 3000 : 7000) + Math.floor(Math.random() * 800));
+  })();
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) { resumed = true; poll(); } });
   window.addEventListener('online', poll);
 
   /* ---------- start ---------- */
